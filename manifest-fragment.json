@@ -1,0 +1,14 @@
+{
+    "flames": {
+        "context_name": "IFS Fractals",
+        "menu_name": {
+            "appmenu.flames": {
+                "en": "IFS Fractals",
+                "en-tts": "IFS Fractals",
+                "fr": "IFS Fractals",
+                "ja": "IFS Fractals",
+                "zh": "IFS Fractals"
+            }
+        }
+    }
+}

@@ -1,23 +1,7 @@
-# Fractal Flames — Agent Evolution Report
+# IFS Fractals (flames): agent notes
 
-## Agents Used
-1. **ideation.md** — IFS fractal selection, chaos game concept
-2. **architecture.md** — Transform representation, rendering pipeline
-3. **graphics.md** — Bitmap rendering, run-length display (reused from Moiré)
-4. **randomness.md** — TRNG seed, LCG for chaos game iteration
-5. **encoding.md** — Fixed-point transform coefficients
-
-## New Patterns
-- **Chaos game algorithm**: Random IFS iteration with weighted transform selection. Simple loop: pick transform, apply affine, plot point. Converges to attractor after ~20 iterations.
-- **Weighted transform selection**: Cumulative weight lookup for non-uniform probability. Critical for fractals like Barnsley Fern where different parts have different density.
-- **Compile-time fixed-point constants**: `const fn fpf(thousandths: i32) -> i32` converts human-readable values to 16.16 FP at compile time. Makes transform definitions readable.
-
-## Metrics
-| Metric | Value |
-|--------|-------|
-| Source files | 4 |
-| Estimated LOC | ~800 |
-| States | 2 |
-| IFS presets | 8 |
-| Max iterations | 200,000 |
-| Toolkit agents used | 5 of 12 |
+- Package `flames`; GAM app name `gam::APP_NAME_FLAMES` (manifest key `flames`, context name "IFS Fractals"); xous-names server `_IFS Fractals_`.
+- `core/` (`flames-core`) holds presets, `measure` + `Viewport::fit`, the sliced `Render` and the `Model` state machine, with no Xous dependencies. Run `cd core && cargo test`.
+- Randomness is `entropy::SimRng` seeded from the TRNG (picture variety only, never secrets).
+- `src/` is the shell: `UxType::Framebuffer`, raw keys, a 40 ms pump that runs only while rendering in the foreground, progressive drawing with `Screen::fill_rects`.
+- Gate: `xous-dev-toolkit/bin/integrate --xous-root <tree> --grade <repo>`.
