@@ -1,122 +1,130 @@
-//! State machine for Fractal Flames.
-//!
-//! States:
-//!   Gallery   — browse and select IFS presets
-//!   Viewing   — display rendered fractal
-//!   Config    — adjust iteration count
+//! Keys -> core, and drawing. The fractal is drawn progressively: each pump
+//! tick plots only the pixels that turned on, and a full redraw (focus,
+//! resize) replays them as horizontal runs.
 
-extern crate alloc;
-use alloc::vec::Vec;
-use alloc::format;
+use flames_core::model::{Model, Outcome, Screen as View};
+use gam::menu::Point;
+use gam::GlyphStyle;
+use precursor_appkit::keys::Key;
+use precursor_appkit::rng::Trng;
+use precursor_appkit::screen::Screen;
 
-use crate::ifs;
-
-const KEY_UP: char = '\u{F700}';
-const KEY_DOWN: char = '\u{F701}';
-const KEY_LEFT: char = '\u{F702}';
-const KEY_RIGHT: char = '\u{F703}';
-const KEY_ENTER: char = '\u{000D}';
-const KEY_MENU: char = '\u{2234}';
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum AppState {
-    Gallery,
-    Viewing,
+#[derive(PartialEq, Eq)]
+pub enum Action {
+    Stay,
+    Leave,
 }
 
-pub const RENDER_W: i32 = 336;
-pub const RENDER_H: i32 = 456;
-
-pub struct FlamesApp {
-    pub state: AppState,
-    pub needs_redraw: bool,
-
-    pub cursor: usize,
-    pub iterations: i32,
-
-    // Rendered bitmap
-    pub bitmap: Vec<u8>,
-
-    pub trng_seed: u32,
+pub struct App {
+    screen: Screen,
+    trng: Trng,
+    model: Model,
+    status: String,
+    /// Top of the content area from the last draw (the fractal's y origin).
+    content_top: isize,
 }
 
-impl FlamesApp {
-    pub fn new() -> Self {
-        Self {
-            state: AppState::Gallery,
-            needs_redraw: true,
-            cursor: 0,
-            iterations: 50_000,
-            bitmap: Vec::new(),
-            trng_seed: 12345,
-        }
+impl App {
+    pub fn new(screen: Screen, trng: Trng) -> Self {
+        let (seed, status) = match trng.try_u32() {
+            Ok(s) => (s, String::new()),
+            Err(_) => (1, "TRNG unavailable: fixed seed".to_string()),
+        };
+        let mut app = Self { screen, trng, model: Model::new(seed), status, content_top: 0 };
+        app.fit_area();
+        app
     }
 
-    fn render(&mut self) {
-        let preset = &ifs::PRESETS[self.cursor];
-        self.bitmap = ifs::render_ifs(
-            preset.transforms,
-            RENDER_W,
-            RENDER_H,
-            self.iterations,
-            self.trng_seed,
+    pub fn screen(&self) -> &Screen { &self.screen }
+
+    pub fn wants_tick(&self) -> bool { self.model.is_rendering() }
+
+    /// Same geometry as `Screen::header` / `Screen::footer`.
+    fn fit_area(&mut self) -> (isize, isize) {
+        let size = self.screen.size();
+        let top = self.screen.line_height(GlyphStyle::Bold) + 8;
+        let bottom = size.y - self.screen.line_height(GlyphStyle::Small) - 6;
+        self.model.set_area(size.x as i32, (bottom - top).max(1) as i32);
+        (top, bottom)
+    }
+
+    pub fn on_key(&mut self, key: Key) -> Action {
+        match self.model.on_key(key) {
+            Outcome::Leave => return Action::Leave,
+            Outcome::NewSeed => match self.trng.try_u32() {
+                Ok(s) => {
+                    self.status.clear();
+                    self.model.reseed(s);
+                }
+                Err(_) => self.status = "TRNG unavailable".to_string(),
+            },
+            Outcome::Stay => {}
+        }
+        Action::Stay
+    }
+
+    pub fn on_foreground(&mut self) {
+        self.screen.refresh_size();
+        self.fit_area();
+        self.draw();
+    }
+
+    /// One render slice: plot just the new pixels.
+    pub fn on_tick(&mut self) {
+        let mut fresh = Vec::new();
+        let more = self.model.tick(&mut fresh);
+        let top = self.content_top;
+        self.screen.fill_rects(
+            fresh.iter().map(|&(x, y)| {
+                let p = Point::new(x as isize, y as isize + top);
+                (p, p)
+            }),
+            gam::menu::PixelColor::Dark,
         );
-    }
-
-    pub fn handle_key(&mut self, key: char) -> bool {
-        self.needs_redraw = true;
-        match self.state {
-            AppState::Gallery => self.handle_gallery(key),
-            AppState::Viewing => self.handle_viewing(key),
+        self.screen.flush();
+        if !more {
+            self.draw();
         }
     }
 
-    fn handle_gallery(&mut self, key: char) -> bool {
-        match key {
-            KEY_MENU => return false,
-            KEY_UP => {
-                if self.cursor > 0 {
-                    self.cursor -= 1;
-                }
-            }
-            KEY_DOWN => {
-                if self.cursor < ifs::PRESETS.len() - 1 {
-                    self.cursor += 1;
-                }
-            }
-            KEY_LEFT | KEY_RIGHT => {
-                let delta = if key == KEY_RIGHT { 10_000i32 } else { -10_000 };
-                self.iterations = (self.iterations + delta).max(10_000).min(200_000);
-            }
-            KEY_ENTER => {
-                self.render();
-                self.state = AppState::Viewing;
-            }
-            _ => {}
+    pub fn draw(&mut self) {
+        self.screen.clear();
+        match self.model.screen {
+            View::Gallery => self.draw_gallery(),
+            View::Viewing => self.draw_viewing(),
         }
-        true
+        self.screen.flush();
     }
 
-    fn handle_viewing(&mut self, key: char) -> bool {
-        match key {
-            KEY_MENU | KEY_LEFT | KEY_ENTER => {
-                self.state = AppState::Gallery;
-            }
-            KEY_UP => {
-                // More iterations
-                self.iterations = (self.iterations + 10_000).min(200_000);
-                self.render();
-            }
-            KEY_DOWN => {
-                self.iterations = (self.iterations - 10_000).max(10_000);
-                self.render();
-            }
-            _ => {}
-        }
-        true
+    fn draw_gallery(&mut self) {
+        let top = self.screen.header("IFS Fractals");
+        let bottom = self.screen.footer("↑↓ preset · ←→ iterations · ⏎ render · ⌫ back");
+        let line = self.screen.line_height(GlyphStyle::Small);
+        let info = if self.status.is_empty() {
+            format!("Iterations: {}K", self.model.iterations / 1000)
+        } else {
+            self.status.clone()
+        };
+        self.screen.text(bottom - line, GlyphStyle::Small, &info);
+        let labels = self.model.labels();
+        let rows = self.screen.list(top, bottom - line, &labels, &self.model.list);
+        self.model.set_visible(rows);
+        self.content_top = top;
     }
 
-    pub fn set_trng_seed(&mut self, val: u32) {
-        self.trng_seed = val;
+    fn draw_viewing(&mut self) {
+        let (top, _) = self.fit_area();
+        let title = format!("{} ({}K)", self.model.preset_name(), self.model.iterations / 1000);
+        let top = self.screen.header(&title).max(top);
+        self.screen.footer("↑↓ iterations · N new seed · ⌫ back");
+        self.content_top = top;
+        if let Some(r) = self.model.render() {
+            self.screen.fill_rects(
+                r.runs().into_iter().map(|(y, x0, x1)| {
+                    (Point::new(x0 as isize, y as isize + top), Point::new(x1 as isize, y as isize + top))
+                }),
+                gam::menu::PixelColor::Dark,
+            );
+        }
     }
 }
