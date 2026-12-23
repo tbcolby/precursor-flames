@@ -9,7 +9,9 @@ use crate::ifs::{Render, PRESETS};
 pub const ITER_MIN: u32 = 10_000;
 pub const ITER_MAX: u32 = 200_000;
 pub const ITER_STEP: u32 = 10_000;
-pub const ITER_DEFAULT: u32 = 50_000;
+pub const ITER_DEFAULT: u32 = 100_000;
+/// Points in the small picture under the gallery list.
+pub const PREVIEW_POINTS: u32 = 16_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
@@ -32,6 +34,8 @@ pub struct Model {
     pub iterations: u32,
     seed: u32,
     area: (i32, i32),
+    /// Room under the gallery list; `(0, 0)` for no preview.
+    preview: (i32, i32),
     visible: usize,
     render: Option<Render>,
 }
@@ -44,6 +48,7 @@ impl Model {
             iterations: ITER_DEFAULT,
             seed,
             area: (0, 0),
+            preview: (0, 0),
             visible: 8,
             render: None,
         }
@@ -54,13 +59,13 @@ impl Model {
     pub fn preset_name(&self) -> &'static str { PRESETS[self.list.selected].name }
 
     pub fn labels(&self) -> Vec<String> {
-        PRESETS.iter().map(|p| format!("{} ({}T)", p.name, p.transforms.len())).collect()
+        PRESETS.iter().map(|p| p.name.to_string()).collect()
     }
 
     pub fn render(&self) -> Option<&Render> { self.render.as_ref() }
 
     pub fn is_rendering(&self) -> bool {
-        self.screen == Screen::Viewing && self.render.as_ref().is_some_and(|r| !r.finished())
+        self.render.as_ref().is_some_and(|r| !r.finished())
     }
 
     /// Rows the gallery list can show (set by the shell after drawing it).
@@ -73,6 +78,23 @@ impl Model {
             if self.screen == Screen::Viewing {
                 self.start();
             }
+        }
+    }
+
+    /// Room for the picture under the gallery list.
+    pub fn set_preview_area(&mut self, w: i32, h: i32) {
+        if self.preview != (w, h) {
+            self.preview = (w, h);
+            self.start_preview();
+        }
+    }
+
+    /// Start the small picture of the highlighted preset (gallery only).
+    fn start_preview(&mut self) {
+        if self.screen == Screen::Gallery {
+            let (w, h) = self.preview;
+            self.render = (w > 0 && h > 0)
+                .then(|| Render::new(&PRESETS[self.list.selected], w, h, PREVIEW_POINTS, self.seed));
         }
     }
 
@@ -92,19 +114,24 @@ impl Model {
     /// Returns true while more work remains.
     pub fn tick(&mut self, new_pixels: &mut Vec<(i32, i32)>) -> bool {
         match self.render.as_mut() {
-            Some(r) if self.screen == Screen::Viewing => {
+            Some(r) => {
                 r.step(new_pixels);
                 !r.finished()
             }
-            _ => false,
+            None => false,
         }
+    }
+
+    fn select(&mut self, delta: isize) {
+        self.list.step_wrapping(delta, PRESETS.len(), self.visible);
+        self.start_preview();
     }
 
     pub fn on_key(&mut self, key: Key) -> Outcome {
         match self.screen {
             Screen::Gallery => match key {
-                Key::Up => self.list.step(-1, PRESETS.len(), self.visible),
-                Key::Down => self.list.step(1, PRESETS.len(), self.visible),
+                Key::Up => self.select(-1),
+                Key::Down => self.select(1),
                 Key::Left => self.iterations = self.iterations.saturating_sub(ITER_STEP).max(ITER_MIN),
                 Key::Right => self.iterations = (self.iterations + ITER_STEP).min(ITER_MAX),
                 Key::Enter => {
@@ -138,6 +165,7 @@ impl Model {
     fn back_to_gallery(&mut self) {
         self.screen = Screen::Gallery;
         self.render = None;
+        self.start_preview();
     }
 }
 
@@ -161,11 +189,9 @@ mod tests {
     fn gallery_navigation_and_iterations_clamp() {
         let mut m = model();
         m.on_key(Key::Up);
+        assert_eq!(m.preset_index(), PRESETS.len() - 1, "wraps");
+        m.on_key(Key::Down);
         assert_eq!(m.preset_index(), 0);
-        for _ in 0..20 {
-            m.on_key(Key::Down);
-        }
-        assert_eq!(m.preset_index(), PRESETS.len() - 1);
         for _ in 0..30 {
             m.on_key(Key::Left);
         }
@@ -238,6 +264,22 @@ mod tests {
         m.set_area(300, 300);
         assert_eq!(m.render().unwrap().done(), 0);
         assert_eq!(m.render().unwrap().width(), 300);
+    }
+
+    #[test]
+    fn gallery_draws_a_small_picture_of_the_highlighted_preset() {
+        let mut m = model();
+        m.set_preview_area(336, 200);
+        assert!(m.is_rendering());
+        assert_eq!(run_to_end(&mut m).iter().filter(|p| p.1 >= 200).count(), 0);
+        assert!(!m.is_rendering(), "it stops by itself");
+        m.on_key(Key::Down);
+        assert!(m.is_rendering(), "a new preset draws again");
+        // opening one starts the full-size picture, and coming back the small one
+        m.on_key(Key::Enter);
+        assert_eq!(m.render().unwrap().height(), 440);
+        m.on_key(Key::Backspace);
+        assert_eq!(m.render().unwrap().height(), 200);
     }
 
     #[test]

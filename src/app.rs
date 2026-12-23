@@ -69,10 +69,10 @@ impl App {
         self.draw();
     }
 
-    /// One render slice: plot just the new pixels.
+    /// One render slice: plot just the new pixels, in the list's preview or full size.
     pub fn on_tick(&mut self) {
         let mut fresh = Vec::new();
-        let more = self.model.tick(&mut fresh);
+        self.model.tick(&mut fresh);
         let top = self.content_top;
         self.screen.fill_rects(
             fresh.iter().map(|&(x, y)| {
@@ -82,9 +82,6 @@ impl App {
             gam::menu::PixelColor::Dark,
         );
         self.screen.flush();
-        if !more {
-            self.draw();
-        }
     }
 
     pub fn draw(&mut self) {
@@ -97,27 +94,39 @@ impl App {
     }
 
     fn draw_gallery(&mut self) {
-        let top = self.screen.header("IFS Fractals");
-        let bottom = self.screen.footer("↑↓ preset · ←→ iterations · ⏎ render · ⌫ back");
+        let top = self.screen.header("Fractals");
+        let bottom = self.screen.footer("↑↓ choose · ←→ detail · ⏎ open · Backspace leave");
         let line = self.screen.line_height(GlyphStyle::Small);
         let info = if self.status.is_empty() {
-            format!("Iterations: {}K", self.model.iterations / 1000)
+            format!("Detail: {} thousand points", self.model.iterations / 1000)
         } else {
             self.status.clone()
         };
         self.screen.text(bottom - line, GlyphStyle::Small, &info);
         let labels = self.model.labels();
-        let rows = self.screen.list(top, bottom - line, &labels, &self.model.list);
+        // The list takes the rows it needs; the highlighted fractal grows in what is left.
+        let row_h = self.screen.line_height(GlyphStyle::Regular) + 4;
+        let list_bottom = (top + row_h * labels.len() as isize).min(bottom - line);
+        let rows = self.screen.list(top, list_bottom, &labels, &self.model.list);
         self.model.set_visible(rows);
-        self.content_top = top;
+        self.content_top = list_bottom + 4;
+        let room = bottom - line - 4 - self.content_top;
+        let (w, h) = if room >= 60 { (self.screen.size().x as i32, room as i32) } else { (0, 0) };
+        self.model.set_preview_area(w, h);
+        self.draw_render();
     }
 
     fn draw_viewing(&mut self) {
         let (top, _) = self.fit_area();
-        let title = format!("{} ({}K)", self.model.preset_name(), self.model.iterations / 1000);
-        let top = self.screen.header(&title).max(top);
-        self.screen.footer("↑↓ iterations · N new seed · ⌫ back");
-        self.content_top = top;
+        let title = format!("{} · {} thousand points", self.model.preset_name(), self.model.iterations / 1000);
+        self.content_top = self.screen.header(&title).max(top);
+        self.screen.footer("↑↓ detail · n grow it again · Backspace list");
+        self.draw_render();
+    }
+
+    /// Everything drawn so far, as horizontal runs.
+    fn draw_render(&self) {
+        let top = self.content_top;
         if let Some(r) = self.model.render() {
             self.screen.fill_rects(
                 r.runs().into_iter().map(|(y, x0, x1)| {

@@ -9,9 +9,10 @@ This app draws plain affine IFS attractors. It does not implement fractal-flame 
 ## Features
 
 - Eight presets: Barnsley Fern, Sierpinski Triangle and Carpet, Dragon Curve, Koch Snowflake, Crystal, Maple Leaf, Tree.
+- The gallery grows a small picture of the highlighted fractal under the list.
 - Each preset is measured with a short deterministic pre-pass and fitted to the drawing area with one uniform scale, centred, so shapes keep their proportions and none runs off screen.
-- 10K to 200K chaos-game iterations. The render runs in slices of 4,000 iterations from a pump (40 ms apart), so the keys stay responsive and the picture builds up on screen. Raising the iteration count while viewing continues the same picture; lowering it restarts.
-- The point sequence is seeded from the hardware TRNG on start and again with `N` (a different random walk over the same attractor). The seed only varies the picture; it is not used for anything secret.
+- 10 to 200 thousand points (the "detail", 100 thousand to start with). The render runs in slices of 4,000 points from a pump (40 ms apart), so the keys stay responsive and the picture builds up on screen. Raising the detail while viewing continues the same picture; lowering it restarts.
+- The point sequence is seeded from the hardware TRNG on start and again with `n`, which grows the picture afresh (a different random walk over the same attractor). The seed only varies the picture; it is not used for anything secret.
 - The pump runs only while a render is in progress and the app is in front.
 
 ## Keys
@@ -20,8 +21,8 @@ Every screen leaves with Backspace or F4 (the `∴` menu key belongs to the OS).
 
 | Screen | Keys |
 |--------|------|
-| Gallery | Up/Down choose a preset, Left/Right change iterations, Enter render, Backspace/F4 leave the app |
-| Viewer | Up/Down more/fewer iterations, N or F1 new seed, Left/Enter/Backspace/F4 back to the gallery |
+| Gallery | Up/Down choose a fractal (wraps round), Left/Right detail, Enter open, Backspace/F4 leave the app |
+| Viewer | Up/Down more/less detail, n or F1 grow it again, Left/Enter/Backspace/F4 back to the gallery |
 
 ## Storage
 
@@ -30,7 +31,7 @@ Nothing is saved.
 ## Layout
 
 ```
-core/          flames-core: presets, viewport fitting, sliced chaos game, state machine (16 tests)
+core/          flames-core: presets, viewport fitting, sliced chaos game, state machine (19 tests)
 src/main.rs    registration, render pump, message routing
 src/app.rs     keys -> core, drawing
 ```
@@ -46,6 +47,14 @@ Building: `bin/integrate --xous-root <xous-core> --grade <this repo>` from [xous
 - One GAM call per pixel run on every redraw, and a full redraw on every focus change: progressive drawing plots only new pixels in batched GAM messages; a full redraw replays horizontal runs.
 - Apple PUA arrows, `∴` as quit, `terminate_process`, `UxType::Chat`, hard-coded 336x536 layout, wrong `target_os` gate: replaced by appkit keys, `relinquish_focus`, a framebuffer app sized from the canvas.
 - Doc comment and unused import errors.
+
+## Fixed in the December 2026 playtest
+
+- "Crystal" was a single diagonal line: its three maps all kept to one straight line. It is now a hexaflake.
+- "Koch Snowflake" was one side of a snowflake; the other two sides are now drawn.
+- "Maple Leaf" didn't look like a leaf and the tree's boughs hung beside its trunk. Both have the standard coefficients now.
+- When a render finished the whole picture was sent to the screen a second time. It no longer is.
+- A test checks that every preset is a real, centred shape.
 
 ## Limitations
 

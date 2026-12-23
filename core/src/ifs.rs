@@ -42,6 +42,8 @@ impl Transform {
 pub struct Preset {
     pub name: &'static str,
     pub transforms: &'static [Transform],
+    /// Turned copies drawn: 1, or 3 for a figure made of three equal sides.
+    pub copies: u32,
 }
 
 impl Preset {
@@ -84,41 +86,49 @@ static DRAGON_CURVE: [Transform; 2] = [
     t(fpf(-500), fpf(-500), fpf(500), fpf(-500), FP_ONE, 0, 500),
 ];
 
-static KOCH_SNOWFLAKE: [Transform; 4] = [
+/// One side of the snowflake; [`Preset::copies`] draws the other two.
+static KOCH_SIDE: [Transform; 4] = [
     t(fpf(333), 0, 0, fpf(333), 0, 0, 250),
     t(fpf(167), fpf(-289), fpf(289), fpf(167), fpf(333), 0, 250),
     t(fpf(167), fpf(289), fpf(-289), fpf(167), fpf(500), fpf(289), 250),
-    t(fpf(333), 0, 0, fpf(333), fpf(666), 0, 250),
+    t(fpf(333), 0, 0, fpf(333), fpf(667), 0, 250),
 ];
 
-static CRYSTAL: [Transform; 3] = [
-    t(fpf(618), 0, 0, fpf(618), fpf(191), fpf(191), 333),
-    t(fpf(382), 0, 0, fpf(382), fpf(618), 0, 333),
-    t(fpf(382), 0, 0, fpf(382), 0, fpf(618), 334),
+/// Hexaflake: a third-size copy at each corner of a hexagon and one in the middle.
+static CRYSTAL: [Transform; 7] = [
+    t(fpf(333), 0, 0, fpf(333), 0, 0, 142),
+    t(fpf(333), 0, 0, fpf(333), 0, fpf(667), 143),
+    t(fpf(333), 0, 0, fpf(333), 0, fpf(-667), 143),
+    t(fpf(333), 0, 0, fpf(333), fpf(577), fpf(333), 143),
+    t(fpf(333), 0, 0, fpf(333), fpf(-577), fpf(333), 143),
+    t(fpf(333), 0, 0, fpf(333), fpf(577), fpf(-333), 143),
+    t(fpf(333), 0, 0, fpf(333), fpf(-577), fpf(-333), 143),
 ];
 
 static MAPLE_LEAF: [Transform; 4] = [
-    t(fpf(600), fpf(-50), fpf(50), fpf(600), fpf(200), fpf(100), 250),
-    t(fpf(50), 0, 0, fpf(450), fpf(475), fpf(-50), 250),
-    t(fpf(400), fpf(100), fpf(-100), fpf(400), fpf(300), fpf(200), 250),
-    t(fpf(300), fpf(-150), fpf(150), fpf(300), fpf(100), fpf(400), 250),
+    t(fpf(140), fpf(10), 0, fpf(510), fpf(-80), fpf(-1310), 100),
+    t(fpf(430), fpf(520), fpf(-450), fpf(500), fpf(1490), fpf(-750), 350),
+    t(fpf(450), fpf(-490), fpf(470), fpf(470), fpf(-1620), fpf(-740), 350),
+    t(fpf(490), 0, 0, fpf(510), fpf(20), fpf(1620), 200),
 ];
 
-static TREE: [Transform; 3] = [
-    t(0, 0, 0, fpf(500), fpf(500), 0, 50),
-    t(fpf(420), fpf(-420), fpf(420), fpf(420), fpf(300), fpf(500), 475),
-    t(fpf(420), fpf(420), fpf(-420), fpf(420), fpf(300), fpf(500), 475),
+/// A trunk, two boughs that both start on it, and a small tree at the fork.
+static TREE: [Transform; 4] = [
+    t(0, 0, 0, fpf(500), 0, 0, 50),
+    t(fpf(420), fpf(-420), fpf(420), fpf(420), 0, fpf(200), 400),
+    t(fpf(420), fpf(420), fpf(-420), fpf(420), 0, fpf(200), 400),
+    t(fpf(100), 0, 0, fpf(100), 0, fpf(200), 150),
 ];
 
 pub static PRESETS: &[Preset] = &[
-    Preset { name: "Barnsley Fern", transforms: &BARNSLEY_FERN },
-    Preset { name: "Sierpinski Triangle", transforms: &SIERPINSKI_TRIANGLE },
-    Preset { name: "Sierpinski Carpet", transforms: &SIERPINSKI_CARPET },
-    Preset { name: "Dragon Curve", transforms: &DRAGON_CURVE },
-    Preset { name: "Koch Snowflake", transforms: &KOCH_SNOWFLAKE },
-    Preset { name: "Crystal", transforms: &CRYSTAL },
-    Preset { name: "Maple Leaf", transforms: &MAPLE_LEAF },
-    Preset { name: "Tree", transforms: &TREE },
+    Preset { name: "Barnsley Fern", transforms: &BARNSLEY_FERN, copies: 1 },
+    Preset { name: "Sierpinski Triangle", transforms: &SIERPINSKI_TRIANGLE, copies: 1 },
+    Preset { name: "Sierpinski Carpet", transforms: &SIERPINSKI_CARPET, copies: 1 },
+    Preset { name: "Dragon Curve", transforms: &DRAGON_CURVE, copies: 1 },
+    Preset { name: "Koch Snowflake", transforms: &KOCH_SIDE, copies: 3 },
+    Preset { name: "Crystal", transforms: &CRYSTAL, copies: 1 },
+    Preset { name: "Maple Leaf", transforms: &MAPLE_LEAF, copies: 1 },
+    Preset { name: "Tree", transforms: &TREE, copies: 1 },
 ];
 
 /// Index of the transform chosen by a draw `r` in `0..total weight`
@@ -134,9 +144,19 @@ pub fn select(transforms: &[Transform], r: u32) -> usize {
     transforms.len().saturating_sub(1)
 }
 
+/// A third of a turn clockwise about the middle of the triangle that has the
+/// unit side `(0,0)..(1,0)` on top.
+fn third_turn((x, y): (i32, i32)) -> (i32, i32) {
+    const C: (i32, i32) = (fpf(500), -fpf(289));
+    const SIN60: i32 = 56_756;
+    let (dx, dy) = (x - C.0, y - C.1);
+    (C.0 - dx / 2 + fp_mul(SIN60, dy), C.1 - fp_mul(SIN60, dx) - dy / 2)
+}
+
 /// The chaos game: repeatedly pick a transform by weight and apply it.
 pub struct Sampler {
     transforms: &'static [Transform],
+    copies: u32,
     total: u32,
     x: i32,
     y: i32,
@@ -147,9 +167,10 @@ pub struct Sampler {
 const TRANSIENT: u32 = 20;
 
 impl Sampler {
-    pub fn new(transforms: &'static [Transform], seed: u32) -> Self {
+    pub fn new(preset: &Preset, seed: u32) -> Self {
+        let transforms = preset.transforms;
         let total = transforms.iter().map(|t| t.weight).sum::<u32>().max(1);
-        let mut s = Self { transforms, total, x: 0, y: 0, rng: SimRng::new(seed) };
+        let mut s = Self { transforms, copies: preset.copies.max(1), total, x: 0, y: 0, rng: SimRng::new(seed) };
         for _ in 0..TRANSIENT {
             s.advance();
         }
@@ -167,7 +188,13 @@ impl Sampler {
     /// Next point of the attractor, 16.16.
     pub fn next_point(&mut self) -> (i32, i32) {
         self.advance();
-        (self.x, self.y)
+        let mut p = (self.x, self.y);
+        if self.copies > 1 {
+            for _ in 0..below(&mut self.rng, self.copies).expect("SimRng is infallible") {
+                p = third_turn(p);
+            }
+        }
+        p
     }
 }
 
@@ -187,8 +214,8 @@ const MEASURE_SEED: u32 = 0x5EED_F1A3;
 
 /// Measure a preset's attractor and pad it by 2% per side (the rare extremes a
 /// short pre-pass misses are clipped, not wrapped).
-pub fn measure(transforms: &'static [Transform]) -> Bounds {
-    let mut s = Sampler::new(transforms, MEASURE_SEED);
+pub fn measure(preset: &Preset) -> Bounds {
+    let mut s = Sampler::new(preset, MEASURE_SEED);
     let (x0, y0) = s.next_point();
     let mut b = Bounds { min_x: x0, max_x: x0, min_y: y0, max_y: y0 };
     for _ in 0..MEASURE_ITERATIONS {
@@ -266,9 +293,9 @@ pub struct Render {
 
 impl Render {
     pub fn new(preset: &Preset, width: i32, height: i32, target: u32, seed: u32) -> Self {
-        let vp = Viewport::fit(measure(preset.transforms), width, height);
+        let vp = Viewport::fit(measure(preset), width, height);
         let bytes = (width.max(0) as usize * height.max(0) as usize).div_ceil(8);
-        Self { vp, sampler: Sampler::new(preset.transforms, seed), bits: vec![0; bytes], done: 0, target, lit: 0 }
+        Self { vp, sampler: Sampler::new(preset, seed), bits: vec![0; bytes], done: 0, target, lit: 0 }
     }
 
     pub fn width(&self) -> i32 { self.vp.width }
@@ -345,8 +372,8 @@ mod tests {
 
     /// Plot `n` points and return (on-screen fraction, min/max pixel x and y).
     fn plot(p: &Preset, seed: u32, n: u32) -> (f64, (i32, i32, i32, i32)) {
-        let vp = Viewport::fit(measure(p.transforms), W, H);
-        let mut s = Sampler::new(p.transforms, seed);
+        let vp = Viewport::fit(measure(p), W, H);
+        let mut s = Sampler::new(p, seed);
         let (mut on, mut ext) = (0u32, (i32::MAX, i32::MIN, i32::MAX, i32::MIN));
         for _ in 0..n {
             let (x, y) = s.next_point();
@@ -356,6 +383,41 @@ mod tests {
             }
         }
         (on as f64 / n as f64, ext)
+    }
+
+    /// Playtest: "Crystal" was one straight diagonal line, "Koch Snowflake" was a
+    /// single side of one, and the tree's boughs hung in the air beside it.
+    #[test]
+    fn no_preset_is_a_line_and_all_but_the_dragon_stand_straight() {
+        for p in PRESETS {
+            let mut r = Render::new(p, W, H, 200_000, 11);
+            while !r.finished() {
+                r.step(&mut Vec::new());
+            }
+            assert!(r.lit() > 4_000, "{}: only {} pixels", p.name, r.lit());
+            let runs = r.runs();
+            let (x0, x1) = (runs.iter().map(|r| r.1).min().unwrap(), runs.iter().map(|r| r.2).max().unwrap());
+            let (y0, y1) = (runs.first().unwrap().0, runs.last().unwrap().0);
+            assert!((x1 - x0) * 100 > W * 50 && (y1 - y0) * 100 > H * 40, "{}: {}x{}", p.name, x1 - x0, y1 - y0);
+            assert!((x0 + x1 - W).abs() <= 8 && (y0 + y1 - H).abs() <= 8, "{} is off centre", p.name);
+        }
+    }
+
+    #[test]
+    fn snowflake_has_three_equal_sides() {
+        let p = PRESETS.iter().find(|p| p.name == "Koch Snowflake").unwrap();
+        let mut s = Sampler::new(p, 4);
+        // the corners of the triangle the three sides stand on
+        let near = |q: (i32, i32), x: i32, y: i32| (q.0 - x).abs() < FP_ONE / 50 && (q.1 - y).abs() < FP_ONE / 50;
+        let (mut top, mut left, mut bottom) = (0, 0, 0);
+        for _ in 0..60_000 {
+            let q = s.next_point();
+            top += near(q, FP_ONE, 0) as u32;
+            left += near(q, 0, 0) as u32;
+            bottom += near(q, FP_ONE / 2, -56_756) as u32;
+        }
+        let (lo, hi) = (top.min(left).min(bottom), top.max(left).max(bottom));
+        assert!(lo > 20 && hi < 3 * lo, "corners visited {top} {left} {bottom}");
     }
 
     #[test]
