@@ -343,23 +343,25 @@ impl Render {
     }
 
     /// Horizontal runs `(y, x0, x1)` (inclusive) of set pixels, for a full redraw.
-    pub fn runs(&self) -> Vec<(i32, i32, i32)> {
-        let mut out = Vec::new();
-        for y in 0..self.vp.height {
-            let mut x = 0;
-            while x < self.vp.width {
-                if self.is_set(x, y) {
+    /// One at a time, because a busy fractal has more runs than an app has memory for.
+    pub fn runs(&self) -> impl Iterator<Item = (i32, i32, i32)> + '_ {
+        let (mut x, mut y) = (0, 0);
+        core::iter::from_fn(move || {
+            while y < self.vp.height {
+                while x < self.vp.width && !self.is_set(x, y) {
+                    x += 1;
+                }
+                if x < self.vp.width {
                     let start = x;
                     while x < self.vp.width && self.is_set(x, y) {
                         x += 1;
                     }
-                    out.push((y, start, x - 1));
-                } else {
-                    x += 1;
+                    return Some((y, start, x - 1));
                 }
+                (x, y) = (0, y + 1);
             }
-        }
-        out
+            None
+        })
     }
 }
 
@@ -395,7 +397,7 @@ mod tests {
                 r.step(&mut Vec::new());
             }
             assert!(r.lit() > 4_000, "{}: only {} pixels", p.name, r.lit());
-            let runs = r.runs();
+            let runs = r.runs().collect::<Vec<_>>();
             let (x0, x1) = (runs.iter().map(|r| r.1).min().unwrap(), runs.iter().map(|r| r.2).max().unwrap());
             let (y0, y1) = (runs.first().unwrap().0, runs.last().unwrap().0);
             assert!((x1 - x0) * 100 > W * 50 && (y1 - y0) * 100 > H * 40, "{}: {}x{}", p.name, x1 - x0, y1 - y0);
@@ -534,8 +536,8 @@ mod tests {
         while !r.finished() {
             r.step(&mut v);
         }
-        let covered: u32 = r.runs().iter().map(|(_, a, b)| (b - a + 1) as u32).sum();
+        let covered: u32 = r.runs().map(|(_, a, b)| (b - a + 1) as u32).sum();
         assert_eq!(covered, r.lit());
-        assert!(r.runs().iter().all(|&(y, a, b)| r.is_set(a, y) && r.is_set(b, y)));
+        assert!(r.runs().all(|(y, a, b)| r.is_set(a, y) && r.is_set(b, y)));
     }
 }

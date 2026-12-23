@@ -129,7 +129,7 @@ impl App {
         let top = self.content_top;
         if let Some(r) = self.model.render() {
             self.screen.fill_rects(
-                r.runs().into_iter().map(|(y, x0, x1)| {
+                r.runs().map(|(y, x0, x1)| {
                     (Point::new(x0 as isize, y as isize + top), Point::new(x1 as isize, y as isize + top))
                 }),
                 gam::menu::PixelColor::Dark,
