@@ -1,9 +1,9 @@
 #![cfg_attr(target_os = "none", no_std)]
 #![cfg_attr(target_os = "none", no_main)]
 
-//! IFS Fractals for Precursor. Presets, viewport fitting and the sliced chaos
-//! game live in `flames-core` (host-tested). This file routes messages; the
-//! pump runs only while a fractal is still rendering and the app is in front.
+//! IFS Fractals for Precursor. The figures and how they grow live in
+//! `flames-core` (host-tested). This file routes messages; the pump runs only
+//! while something grows or moves and the app is in front.
 
 mod app;
 
@@ -13,7 +13,7 @@ use precursor_appkit::{app as kit, keys, pump, rng};
 /// xous-names server name. Any unique string; NOT the GAM app name.
 const SERVER_NAME: &str = "_IFS Fractals_";
 
-/// Delay between render slices (one slice is a few thousand iterations).
+/// Delay between two slices of work.
 const PUMP_MS: usize = 40;
 
 #[derive(Debug, num_derive::FromPrimitive, num_derive::ToPrimitive)]
@@ -86,7 +86,7 @@ fn main() -> ! {
             Some(AppOp::Quit) => break,
             None => log::warn!("unknown opcode {:?}", msg.body.id()),
         }
-        // Nothing ticks unless a render is in progress in the foreground.
+        // The pump ticks only while something grows or moves and somebody can see it.
         if foreground && app.wants_tick() {
             pump.run();
         } else {

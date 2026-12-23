@@ -1,290 +1,185 @@
-//! Gallery and viewer state machine. The shell maps GAM keys to
-//! [`Key`], calls [`Model::tick`] from the pump while rendering, and draws.
+//! Which fractal is shown, growing, still or falling into itself.
 
+use precursor_appkit_core::fixed::TURN;
 use precursor_appkit_core::keys::Key;
-use precursor_appkit_core::layout::ListState;
 
-use crate::ifs::{Render, PRESETS};
-
-pub const ITER_MIN: u32 = 10_000;
-pub const ITER_MAX: u32 = 200_000;
-pub const ITER_STEP: u32 = 10_000;
-pub const ITER_DEFAULT: u32 = 100_000;
-/// Points in the small picture under the gallery list.
-pub const PREVIEW_POINTS: u32 = 16_000;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Screen {
-    Gallery,
-    Viewing,
-}
+use crate::ifs::{known, wild, Drawing, Fractal, View, KINDS};
+use crate::raster::Raster;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     Stay,
-    /// Leave the app (Backspace/F4 in the gallery).
     Leave,
-    /// The shell should call [`Model::reseed`] with fresh randomness.
-    NewSeed,
+    /// The shell should call [`Model::grow_wild`] with a fresh random number.
+    NewNumber,
 }
 
+/// Copies to go into in one tick. Bounds the work between two keys.
+pub const SLICE: usize = 16_000;
+/// How far one press bends, and how far it goes.
+const BEND: i32 = TURN / 120;
+const MOST_BEND: i32 = 10;
+/// Ticks without a key before it starts to fall by itself, before the words go,
+/// and before everything rests.
+const STILL: u32 = 100;
+const QUIET: u32 = 160;
+const REST: u32 = 12_000;
+/// Frames of falling in the show before the next one grows.
+const FRAMES: u32 = 40;
+
 pub struct Model {
-    pub screen: Screen,
-    pub list: ListState,
-    pub iterations: u32,
-    seed: u32,
-    area: (i32, i32),
-    /// Room under the gallery list; `(0, 0)` for no preview.
-    preview: (i32, i32),
-    visible: usize,
-    render: Option<Render>,
+    view: View,
+    kind: usize,
+    /// The number of a wild one.
+    wild: Option<u32>,
+    bend: i32,
+    size: (i32, i32),
+    /// Going into itself.
+    pub falling: bool,
+    /// Stopped by hand.
+    pub held: bool,
+    frames: u32,
+    drawing: Option<Drawing>,
+    /// What is seen, and the next frame in the making.
+    picture: Raster,
+    next: Raster,
+    quiet: u32,
 }
 
 impl Model {
-    pub fn new(seed: u32) -> Self {
+    /// Pictures of `w` by `h` pixels, of which the upper `fit` are free of words.
+    pub fn new(w: i32, h: i32, fit: i32) -> Self {
+        let raster = Raster::new(w.max(1) as usize, h.max(1) as usize);
+        let view = View::new(known(0), w, fit);
+        let drawing = Some(view.drawing(0));
         Self {
-            screen: Screen::Gallery,
-            list: ListState::default(),
-            iterations: ITER_DEFAULT,
-            seed,
-            area: (0, 0),
-            preview: (0, 0),
-            visible: 8,
-            render: None,
+            view,
+            kind: 0,
+            wild: None,
+            bend: 0,
+            size: (w, fit),
+            falling: false,
+            held: false,
+            frames: 0,
+            drawing,
+            next: raster.clone(),
+            picture: raster,
+            quiet: 0,
         }
     }
 
-    pub fn preset_index(&self) -> usize { self.list.selected }
+    pub fn picture(&self) -> &Raster { &self.picture }
 
-    pub fn preset_name(&self) -> &'static str { PRESETS[self.list.selected].name }
+    pub fn fractal(&self) -> &Fractal { self.view.fractal() }
 
-    pub fn labels(&self) -> Vec<String> {
-        PRESETS.iter().map(|p| p.name.to_string()).collect()
-    }
+    /// Which of [`KINDS`], unless it is a wild one.
+    pub fn kind(&self) -> Option<usize> { self.wild.is_none().then_some(self.kind) }
 
-    pub fn render(&self) -> Option<&Render> { self.render.as_ref() }
+    /// How often one has fallen through the door.
+    pub fn depth(&self) -> u32 { self.frames / self.view.lap }
 
-    pub fn is_rendering(&self) -> bool {
-        self.render.as_ref().is_some_and(|r| !r.finished())
-    }
+    pub fn growing(&self) -> bool { self.frames == 0 && self.drawing.is_some() }
 
-    /// Rows the gallery list can show (set by the shell after drawing it).
-    pub fn set_visible(&mut self, rows: usize) { self.visible = rows.max(1); }
+    pub fn animating(&self) -> bool { self.drawing.is_some() || (!self.held && self.quiet < REST) }
 
-    /// Drawing area for the fractal. A change restarts a render in progress.
-    pub fn set_area(&mut self, w: i32, h: i32) {
-        if self.area != (w, h) {
-            self.area = (w, h);
-            if self.screen == Screen::Viewing {
-                self.start();
+    /// Show the words along the bottom? They go when nobody has pressed a key for a while.
+    pub fn words(&self) -> bool { self.held || self.quiet < QUIET }
+
+    /// Work for a moment. True if there is something new to see.
+    pub fn tick(&mut self) -> bool {
+        self.quiet = self.quiet.saturating_add(1);
+        if let Some(d) = &mut self.drawing {
+            // Growing is worth watching; falling is not, half drawn.
+            let growing = self.frames == 0;
+            d.step(SLICE, if growing { &mut self.picture } else { &mut self.next });
+            if !d.finished() {
+                return growing;
             }
-        }
-    }
-
-    /// Room for the picture under the gallery list.
-    pub fn set_preview_area(&mut self, w: i32, h: i32) {
-        if self.preview != (w, h) {
-            self.preview = (w, h);
-            self.start_preview();
-        }
-    }
-
-    /// Start the small picture of the highlighted preset (gallery only).
-    fn start_preview(&mut self) {
-        if self.screen == Screen::Gallery {
-            let (w, h) = self.preview;
-            self.render = (w > 0 && h > 0)
-                .then(|| Render::new(&PRESETS[self.list.selected], w, h, PREVIEW_POINTS, self.seed));
-        }
-    }
-
-    pub fn reseed(&mut self, seed: u32) {
-        self.seed = seed;
-        if self.screen == Screen::Viewing {
-            self.start();
-        }
-    }
-
-    fn start(&mut self) {
-        let (w, h) = self.area;
-        self.render = Some(Render::new(&PRESETS[self.list.selected], w, h, self.iterations, self.seed));
-    }
-
-    /// Advance the render by one slice; newly lit pixels are appended.
-    /// Returns true while more work remains.
-    pub fn tick(&mut self, new_pixels: &mut Vec<(i32, i32)>) -> bool {
-        match self.render.as_mut() {
-            Some(r) => {
-                r.step(new_pixels);
-                !r.finished()
+            self.drawing = None;
+            if !growing {
+                core::mem::swap(&mut self.picture, &mut self.next);
             }
-            None => false,
+            return true;
         }
-    }
-
-    fn select(&mut self, delta: isize) {
-        self.list.step_wrapping(delta, PRESETS.len(), self.visible);
-        self.start_preview();
-    }
-
-    pub fn on_key(&mut self, key: Key) -> Outcome {
-        match self.screen {
-            Screen::Gallery => match key {
-                Key::Up => self.select(-1),
-                Key::Down => self.select(1),
-                Key::Left => self.iterations = self.iterations.saturating_sub(ITER_STEP).max(ITER_MIN),
-                Key::Right => self.iterations = (self.iterations + ITER_STEP).min(ITER_MAX),
-                Key::Enter => {
-                    self.screen = Screen::Viewing;
-                    self.start();
-                }
-                k if k.is_back() => return Outcome::Leave,
-                _ => {}
-            },
-            Screen::Viewing => match key {
-                Key::Up => {
-                    self.iterations = (self.iterations + ITER_STEP).min(ITER_MAX);
-                    // More iterations continue the same picture.
-                    if let Some(r) = self.render.as_mut() {
-                        r.extend(self.iterations);
+        if self.held || self.quiet >= REST {
+            return false;
+        }
+        if self.falling {
+            // The show goes on to the next one, a known one and a wild one in turn.
+            if self.quiet > STILL && self.frames >= FRAMES {
+                match self.wild {
+                    None => self.show(Some((self.kind as u32 + 1) * 7919 + self.quiet)),
+                    Some(_) => {
+                        self.kind = (self.kind + 1) % KINDS;
+                        self.show(None);
                     }
                 }
-                Key::Down => {
-                    self.iterations = self.iterations.saturating_sub(ITER_STEP).max(ITER_MIN);
-                    self.start();
+                return true;
+            }
+            self.frames += 1;
+            self.next.clear();
+            self.drawing = Some(self.view.drawing(self.frames));
+        } else if self.quiet >= STILL {
+            self.falling = true;
+        }
+        false
+    }
+
+    fn show(&mut self, wild: Option<u32>) {
+        self.wild = wild;
+        self.bend = 0;
+        self.falling = false;
+        self.held = false;
+        self.regrow();
+    }
+
+    /// The same one again, as it is bent now.
+    fn regrow(&mut self) {
+        let f = self.wild.map_or_else(|| known(self.kind), wild);
+        let f = if self.bend == 0 { f } else { f.bent(self.bend * BEND) };
+        self.view = View::new(f, self.size.0, self.size.1);
+        self.picture.clear();
+        self.frames = 0;
+        self.drawing = Some(self.view.drawing(0));
+    }
+
+    /// One that nobody has drawn before.
+    pub fn grow_wild(&mut self, random: u32) { self.show(Some(random % 100_000)); }
+
+    pub fn on_key(&mut self, key: Key) -> Outcome {
+        self.quiet = 0;
+        match key {
+            Key::Left | Key::Right => {
+                // From a wild one back to the shelf, where it was left.
+                if self.wild.is_none() || key == Key::Right {
+                    let d = if key == Key::Right { 1 } else { KINDS - 1 };
+                    self.kind = (self.kind + d) % KINDS;
                 }
-                Key::F(1) | Key::Char('n') | Key::Char('N') => return Outcome::NewSeed,
-                Key::Left | Key::Enter => self.back_to_gallery(),
-                k if k.is_back() => self.back_to_gallery(),
-                _ => {}
-            },
+                self.show(None);
+            }
+            Key::Up | Key::Down => {
+                let b = (self.bend + if key == Key::Up { 1 } else { -1 }).clamp(-MOST_BEND, MOST_BEND);
+                if b != self.bend {
+                    self.bend = b;
+                    (self.falling, self.held) = (false, false);
+                    self.regrow();
+                }
+            }
+            Key::Char(' ' | 'n' | 'N') => return Outcome::NewNumber,
+            Key::Enter => {
+                if self.falling {
+                    self.held = !self.held;
+                } else {
+                    (self.falling, self.held) = (true, false);
+                }
+            }
+            Key::Char('r' | 'R') | Key::F(1) => {
+                (self.falling, self.held) = (false, false);
+                self.regrow();
+            }
+            k if k.is_back() => return Outcome::Leave,
+            _ => {}
         }
         Outcome::Stay
-    }
-
-    fn back_to_gallery(&mut self) {
-        self.screen = Screen::Gallery;
-        self.render = None;
-        self.start_preview();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn model() -> Model {
-        let mut m = Model::new(1);
-        m.set_area(336, 440);
-        m
-    }
-
-    fn run_to_end(m: &mut Model) -> Vec<(i32, i32)> {
-        let mut v = Vec::new();
-        while m.tick(&mut v) {}
-        v
-    }
-
-    #[test]
-    fn gallery_navigation_and_iterations_clamp() {
-        let mut m = model();
-        m.on_key(Key::Up);
-        assert_eq!(m.preset_index(), PRESETS.len() - 1, "wraps");
-        m.on_key(Key::Down);
-        assert_eq!(m.preset_index(), 0);
-        for _ in 0..30 {
-            m.on_key(Key::Left);
-        }
-        assert_eq!(m.iterations, ITER_MIN);
-        for _ in 0..30 {
-            m.on_key(Key::Right);
-        }
-        assert_eq!(m.iterations, ITER_MAX);
-    }
-
-    #[test]
-    fn back_leaves_only_from_the_gallery() {
-        let mut m = model();
-        m.on_key(Key::Enter);
-        assert_eq!(m.screen, Screen::Viewing);
-        assert_eq!(m.on_key(Key::Backspace), Outcome::Stay);
-        assert_eq!(m.screen, Screen::Gallery);
-        assert_eq!(m.on_key(Key::F(4)), Outcome::Leave);
-        m.on_key(Key::Enter);
-        assert_eq!(m.on_key(Key::F(4)), Outcome::Stay);
-    }
-
-    #[test]
-    fn rendering_is_sliced_not_synchronous() {
-        let mut m = model();
-        m.on_key(Key::Enter);
-        // entering the viewer did no iterations at all
-        assert_eq!(m.render().unwrap().done(), 0);
-        assert!(m.is_rendering());
-        let mut v = Vec::new();
-        assert!(m.tick(&mut v));
-        assert_eq!(m.render().unwrap().done(), crate::ifs::SLICE);
-        run_to_end(&mut m);
-        assert_eq!(m.render().unwrap().done(), ITER_DEFAULT);
-        assert!(!m.is_rendering());
-    }
-
-    #[test]
-    fn more_iterations_continue_fewer_restart() {
-        let mut m = model();
-        m.on_key(Key::Enter);
-        run_to_end(&mut m);
-        let lit = m.render().unwrap().lit();
-        m.on_key(Key::Up);
-        assert_eq!(m.render().unwrap().done(), ITER_DEFAULT, "must not restart");
-        assert!(m.is_rendering());
-        run_to_end(&mut m);
-        assert!(m.render().unwrap().lit() >= lit);
-        m.on_key(Key::Down);
-        assert_eq!(m.render().unwrap().done(), 0, "fewer iterations restarts");
-    }
-
-    #[test]
-    fn new_seed_asks_the_shell_then_restarts_with_a_different_picture() {
-        let mut m = model();
-        m.on_key(Key::Enter);
-        let a = run_to_end(&mut m);
-        assert_eq!(m.on_key(Key::Char('n')), Outcome::NewSeed);
-        m.reseed(99);
-        assert_eq!(m.render().unwrap().done(), 0);
-        let b = run_to_end(&mut m);
-        assert_ne!(a, b);
-    }
-
-    #[test]
-    fn area_change_restarts_the_render() {
-        let mut m = model();
-        m.on_key(Key::Enter);
-        run_to_end(&mut m);
-        m.set_area(300, 300);
-        assert_eq!(m.render().unwrap().done(), 0);
-        assert_eq!(m.render().unwrap().width(), 300);
-    }
-
-    #[test]
-    fn gallery_draws_a_small_picture_of_the_highlighted_preset() {
-        let mut m = model();
-        m.set_preview_area(336, 200);
-        assert!(m.is_rendering());
-        assert_eq!(run_to_end(&mut m).iter().filter(|p| p.1 >= 200).count(), 0);
-        assert!(!m.is_rendering(), "it stops by itself");
-        m.on_key(Key::Down);
-        assert!(m.is_rendering(), "a new preset draws again");
-        // opening one starts the full-size picture, and coming back the small one
-        m.on_key(Key::Enter);
-        assert_eq!(m.render().unwrap().height(), 440);
-        m.on_key(Key::Backspace);
-        assert_eq!(m.render().unwrap().height(), 200);
-    }
-
-    #[test]
-    fn tick_is_idle_in_the_gallery() {
-        let mut m = model();
-        assert!(!m.tick(&mut Vec::new()));
     }
 }

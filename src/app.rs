@@ -1,13 +1,17 @@
-//! Keys -> core, and drawing. The fractal is drawn progressively: each pump
-//! tick plots only the pixels that turned on, and a full redraw (focus,
-//! resize) replays them as horizontal runs.
+//! Keys -> core, and drawing: the fractal over the whole screen, and words along
+//! the bottom while somebody is there to read them.
 
-use flames_core::model::{Model, Outcome, Screen as View};
-use gam::menu::Point;
+use flames_core::ifs::KINDS;
+use flames_core::model::{Model, Outcome};
+use flames_core::raster::Raster;
+use gam::menu::{PixelColor, Point};
 use gam::GlyphStyle;
 use precursor_appkit::keys::Key;
 use precursor_appkit::rng::Trng;
-use precursor_appkit::screen::Screen;
+use precursor_appkit::screen::{Screen, MARGIN};
+
+/// Height of the words along the bottom.
+const WORDS: isize = 78;
 
 #[derive(PartialEq, Eq)]
 pub enum Action {
@@ -19,44 +23,41 @@ pub struct App {
     screen: Screen,
     trng: Trng,
     model: Model,
-    status: String,
-    /// Top of the content area from the last draw (the fractal's y origin).
-    content_top: isize,
+    status: &'static str,
+    /// The picture as it is on the screen, and how many rows of it.
+    shown: Raster,
+    shown_rows: isize,
 }
 
 impl App {
     pub fn new(screen: Screen, trng: Trng) -> Self {
-        let (seed, status) = match trng.try_u32() {
-            Ok(s) => (s, String::new()),
-            Err(_) => (1, "TRNG unavailable: fixed seed".to_string()),
-        };
-        let mut app = Self { screen, trng, model: Model::new(seed), status, content_top: 0 };
-        app.fit_area();
-        app
+        let size = screen.size();
+        let model = Model::new(size.x as i32, size.y as i32, (size.y - WORDS) as i32);
+        Self { screen, trng, model, status: "", shown: Raster::default(), shown_rows: 0 }
     }
 
     pub fn screen(&self) -> &Screen { &self.screen }
 
-    pub fn wants_tick(&self) -> bool { self.model.is_rendering() }
+    /// The pump runs only while something grows or moves.
+    pub fn wants_tick(&self) -> bool { self.model.animating() }
 
-    /// Same geometry as `Screen::header` / `Screen::footer`.
-    fn fit_area(&mut self) -> (isize, isize) {
-        let size = self.screen.size();
-        let top = self.screen.line_height(GlyphStyle::Bold) + 8;
-        let bottom = size.y - self.screen.line_height(GlyphStyle::Small) - 6;
-        self.model.set_area(size.x as i32, (bottom - top).max(1) as i32);
-        (top, bottom)
+    pub fn on_tick(&mut self) {
+        let growing = self.model.growing();
+        let news = self.model.tick();
+        if self.rows() != self.shown_rows || growing != self.model.growing() {
+            self.draw();
+        } else if news {
+            self.draw_changes();
+        }
     }
 
     pub fn on_key(&mut self, key: Key) -> Action {
+        self.status = "";
         match self.model.on_key(key) {
             Outcome::Leave => return Action::Leave,
-            Outcome::NewSeed => match self.trng.try_u32() {
-                Ok(s) => {
-                    self.status.clear();
-                    self.model.reseed(s);
-                }
-                Err(_) => self.status = "TRNG unavailable".to_string(),
+            Outcome::NewNumber => match self.trng.try_u32() {
+                Ok(n) => self.model.grow_wild(n),
+                Err(_) => self.status = "No seeds just now. Try again.",
             },
             Outcome::Stay => {}
         }
@@ -65,75 +66,65 @@ impl App {
 
     pub fn on_foreground(&mut self) {
         self.screen.refresh_size();
-        self.fit_area();
         self.draw();
     }
 
-    /// One render slice: plot just the new pixels, in the list's preview or full size.
-    pub fn on_tick(&mut self) {
-        let mut fresh = Vec::new();
-        self.model.tick(&mut fresh);
-        let top = self.content_top;
-        self.screen.fill_rects(
-            fresh.iter().map(|&(x, y)| {
-                let p = Point::new(x as isize, y as isize + top);
-                (p, p)
-            }),
-            gam::menu::PixelColor::Dark,
-        );
-        self.screen.flush();
+    /// Rows of the picture that can be seen.
+    fn rows(&self) -> isize { self.screen.size().y - if self.model.words() { WORDS } else { 0 } }
+
+    /// Runs of dots in row `y` as rectangles.
+    fn run(y: usize) -> impl Fn((usize, usize)) -> (Point, Point) {
+        move |(x, n)| (Point::new(x as isize, y as isize), Point::new((x + n) as isize - 1, y as isize))
     }
 
     pub fn draw(&mut self) {
         self.screen.clear();
-        match self.model.screen {
-            View::Gallery => self.draw_gallery(),
-            View::Viewing => self.draw_viewing(),
+        let rows = self.rows();
+        let picture = self.model.picture();
+        for y in 0..(rows as usize).min(picture.height()) {
+            self.screen.fill_rects(picture.runs(y).map(Self::run(y)), PixelColor::Dark);
+        }
+        if self.model.words() {
+            self.draw_words(rows);
         }
         self.screen.flush();
+        self.shown.clone_from(picture);
+        self.shown_rows = rows;
     }
 
-    fn draw_gallery(&mut self) {
-        let top = self.screen.header("Fractals");
-        let bottom = self.screen.footer("↑↓ choose · ←→ detail · ⏎ open · Backspace leave");
-        let line = self.screen.line_height(GlyphStyle::Small);
-        let info = if self.status.is_empty() {
-            format!("Detail: {} thousand points", self.model.iterations / 1000)
-        } else {
-            self.status.clone()
-        };
-        self.screen.text(bottom - line, GlyphStyle::Small, &info);
-        let labels = self.model.labels();
-        // The list takes the rows it needs; the highlighted fractal grows in what is left.
-        let row_h = self.screen.line_height(GlyphStyle::Regular) + 4;
-        let list_bottom = (top + row_h * labels.len() as isize).min(bottom - line);
-        let rows = self.screen.list(top, list_bottom, &labels, &self.model.list);
-        self.model.set_visible(rows);
-        self.content_top = list_bottom + 4;
-        let room = bottom - line - 4 - self.content_top;
-        let (w, h) = if room >= 60 { (self.screen.size().x as i32, room as i32) } else { (0, 0) };
-        self.model.set_preview_area(w, h);
-        self.draw_render();
-    }
-
-    fn draw_viewing(&mut self) {
-        let (top, _) = self.fit_area();
-        let title = format!("{} · {} thousand points", self.model.preset_name(), self.model.iterations / 1000);
-        self.content_top = self.screen.header(&title).max(top);
-        self.screen.footer("↑↓ detail · n grow it again · Backspace list");
-        self.draw_render();
-    }
-
-    /// Everything drawn so far, as horizontal runs.
-    fn draw_render(&self) {
-        let top = self.content_top;
-        if let Some(r) = self.model.render() {
-            self.screen.fill_rects(
-                r.runs().map(|(y, x0, x1)| {
-                    (Point::new(x0 as isize, y as isize + top), Point::new(x1 as isize, y as isize + top))
-                }),
-                gam::menu::PixelColor::Dark,
-            );
+    /// Only what is different from the last frame.
+    fn draw_changes(&mut self) {
+        let picture = self.model.picture();
+        for y in 0..(self.shown_rows as usize).min(picture.height()) {
+            for (dark, ink) in [(false, PixelColor::Light), (true, PixelColor::Dark)] {
+                self.screen.fill_rects(picture.new_runs(&self.shown, y, dark).map(Self::run(y)), ink);
+            }
         }
+        self.screen.flush();
+        self.shown.clone_from(picture);
+    }
+
+    fn draw_words(&self, top: isize) {
+        let (size, m) = (self.screen.size(), &self.model);
+        self.screen.line(Point::new(0, top), Point::new(size.x - 1, top));
+        let line = |y: isize, style, text: &str| {
+            self.screen.text_in(Point::new(MARGIN, top + y), Point::new(size.x - MARGIN, top + y + 17), style, text);
+        };
+        let f = m.fractal();
+        self.screen.text_in(Point::new(MARGIN, top + 4), Point::new(220, top + 22), GlyphStyle::Bold, &f.name);
+        let n = KINDS as isize;
+        for i in 0..n {
+            let x = size.x - MARGIN - (n - i) * 10;
+            let r = if m.kind() == Some(i as usize) { 2 } else { 0 };
+            self.screen.fill(Point::new(x - r, top + 12 - r), Point::new(x + r + 1, top + 13 + r), PixelColor::Dark);
+        }
+        line(23, GlyphStyle::Small, if self.status.is_empty() { f.about } else { self.status });
+        let fall = match (m.falling, m.held) {
+            (true, false) => "⏎ stop here",
+            (true, true) => "⏎ fall on",
+            _ => "⏎ fall into it",
+        };
+        line(43, GlyphStyle::Small, &format!("n grow a new one · {fall} · ↑↓ bend"));
+        line(60, GlyphStyle::Small, "←→ the known ones · r again · Backspace leave");
     }
 }

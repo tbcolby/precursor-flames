@@ -1,28 +1,39 @@
 # IFS Fractals (flames)
 
-Iterated function system fractals for the [Precursor](https://precursor.dev) handheld. Eight classic attractors are drawn with the chaos game on the 1-bit display, fitted to the screen and rendered progressively.
+Figures made of smaller copies of themselves, for the [Precursor](https://precursor.dev) handheld. A fern grows leaf by leaf when it opens. Then bend it, fall into it for ever, or press N and grow a plant or a crystal that you may be the first to see.
 
-Version 0.2. Not yet run on Renode or hardware: `capture.py` is written but unrun.
+Not tested on a real device. Checked with the Xous image in an emulator, clippy, lint and host tests; `capture.py` has not been run.
 
-This app draws plain affine IFS attractors. It does not implement fractal-flame variations or log-density colouring, so it is not Scott Draves's "flame" algorithm (the repository keeps its original name).
+This app draws plain affine iterated function systems. It is not Scott Draves's "flame" algorithm (the repository keeps its original name).
 
-## Features
+## What there is
 
-- Eight presets: Barnsley Fern, Sierpinski Triangle and Carpet, Dragon Curve, Koch Snowflake, Crystal, Maple Leaf, Tree.
-- The gallery grows a small picture of the highlighted fractal under the list.
-- Each preset is measured with a short deterministic pre-pass and fitted to the drawing area with one uniform scale, centred, so shapes keep their proportions and none runs off screen.
-- 10 to 200 thousand points (the "detail", 100 thousand to start with). The render runs in slices of 4,000 points from a pump (40 ms apart), so the keys stay responsive and the picture builds up on screen. Raising the detail while viewing continues the same picture; lowering it restarts.
-- The point sequence is seeded from the hardware TRNG on start and again with `n`, which grows the picture afresh (a different random walk over the same attractor). The seed only varies the picture; it is not used for anything secret.
-- The pump runs only while a render is in progress and the app is in front.
+- Eight known ones: fern, Sierpinski's triangle and carpet, tree, dragon, Koch's snowflake, crystal, maple leaf.
+- **A new one (N).** A random number makes a plant (a stem, the rest of the plant a little higher up, two or three twigs) or a crystal (three to seven copies round a middle). 100,000 of them, each with its number.
+- **Falling into it (Enter).** Every one has a door: a copy that keeps its shape, only smaller and turned. The picture turns and grows about the door's fixed point until the copy has taken the place of the whole, and so on without end.
+- **Bending (Up/Down).** Every copy is turned a little further than the one it is in, so a small turn curls the whole figure. Stems stay upright.
+- Left alone it falls by itself, and after a while the next one grows, a known one and a new one in turn. After about 12,000 ticks everything rests to save the battery; any key wakes it.
+
+## How it works
+
+- No chaos game any more: the figure is gone through copy by copy until one is as small as a dot, so nothing is left to chance, edges are clean and holes stay empty. Copies outside the picture are left out with everything in them, which is why falling costs the same at any depth.
+- Copies that overlap are not drawn again where a dot is dark already.
+- 16,000 copies a tick at most, so keys stay responsive. While falling a frame is shown when it is complete.
+- The figure is measured first and fitted into the screen with one scale.
+- 16.16 fixed point throughout. Only dots that changed are painted.
 
 ## Keys
 
-Every screen leaves with Backspace or F4 (the `∴` menu key belongs to the OS).
+| Keys | |
+|---|---|
+| N or Space | grow a new one |
+| Left/Right | the known ones |
+| Up/Down | bend |
+| Enter | fall into it, stop, fall on |
+| R or F1 | grow this one again |
+| Backspace or F4 | leave |
 
-| Screen | Keys |
-|--------|------|
-| Gallery | Up/Down choose a fractal (wraps round), Left/Right detail, Enter open, Backspace/F4 leave the app |
-| Viewer | Up/Down more/less detail, n or F1 grow it again, Left/Enter/Backspace/F4 back to the gallery |
+The `∴` menu key belongs to the OS.
 
 ## Storage
 
@@ -31,36 +42,21 @@ Nothing is saved.
 ## Layout
 
 ```
-core/          flames-core: presets, viewport fitting, sliced chaos game, state machine (19 tests)
-src/main.rs    registration, render pump, message routing
-src/app.rs     keys -> core, drawing
+core/src/ifs.rs     the figures, new ones, drawing, falling
+core/src/raster.rs  one-bit picture, what is different between two
+core/src/model.rs   growing, falling, the show, keys
+core/src/tests.rs   fit, endless falling, new ones, bending, keys
+src/main.rs         registration, pump, message routing
+src/app.rs          keys -> core, drawing
 ```
 
 Building: `bin/integrate --xous-root <xous-core> --grade <this repo>` from [xous-dev-toolkit](https://github.com/tbcolby/xous-dev-toolkit). Host tests: `cd core && cargo test`. Manifest: `manifest-fragment.json`, key `flames` (GAM app name `gam::APP_NAME_FLAMES`).
 
-## Fixed from the 0.1 audit
-
-- Viewport hard-wired to the unit square: four of eight presets were clipped or invisible (the fern put 0.8% of its points on screen). Tests now require more than 99.5% of points on screen for every preset, and that the attractor fills at least 90% of the limiting dimension.
-- x and y were scaled independently (stretched triangle and carpet): one uniform scale, tested on the carpet (square) and triangle (height/width 0.866).
-- The whole render ran inside the key handler: now 4,000 iterations per pump message.
-- Weighted selection used `% total_weight` of an LCG; it now uses the unbiased `entropy::below` over `SimRng`, and a test checks that each transform is chosen exactly `weight` times over the weight range. A zero total weight can no longer divide by zero (`Sampler` clamps, and a test requires every preset to sum to 1000).
-- One GAM call per pixel run on every redraw, and a full redraw on every focus change: progressive drawing plots only new pixels in batched GAM messages; a full redraw replays horizontal runs.
-- Apple PUA arrows, `∴` as quit, `terminate_process`, `UxType::Chat`, hard-coded 336x536 layout, wrong `target_os` gate: replaced by appkit keys, `relinquish_focus`, a framebuffer app sized from the canvas.
-- Doc comment and unused import errors.
-
-## Fixed in the December 2026 playtest
-
-- "Crystal" was a single diagonal line: its three maps all kept to one straight line. It is now a hexaflake.
-- "Koch Snowflake" was one side of a snowflake; the other two sides are now drawn.
-- "Maple Leaf" didn't look like a leaf and the tree's boughs hung beside its trunk. Both have the standard coefficients now.
-- When a render finished the whole picture was sent to the screen a second time. It no longer is.
-- A test checks that every preset is a real, centred shape.
-
 ## Limitations
 
-- 1-bit points only: a 200K-iteration picture looks denser than a 50K one only where the attractor has more distinct pixels to fill; there is no density shading.
-- A full redraw (after switching away and back) issues one GAM rectangle per horizontal run; scattered point clouds such as the fern take a moment.
-- The viewport comes from an 8,000-iteration pre-pass padded by 2%; the rarest extreme points can fall just outside and are clipped.
+- The maple leaf's copies are squeezed as well as turned, so its picture jumps a little once a lap while falling.
+- Very bushy plants and the maple leaf take a second or two to grow, and half a second or more for a frame of falling.
+- Numbers of new ones can't be typed in.
 
 ## Author
 
